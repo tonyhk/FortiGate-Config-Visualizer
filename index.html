@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fortinet Config Visualizer</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Fortinet Config Visualizer</h1>
+      <p>Convert FortiGate backups into port, policy, and IPsec tunnel reports.</p>
+    </div>
+    <div class="actions">
+      <button id="demoBtn" type="button" title="Load a pasted sample">Paste Config</button>
+      <button id="htmlBtn" type="button" disabled>HTML</button>
+      <button id="excelBtn" type="button" disabled>Excel</button>
+      <button id="pdfBtn" type="button" disabled>PDF</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="input-panel">
+      <label class="drop-zone" for="fileInput">
+        <input id="fileInput" type="file" accept=".conf,.txt,.cfg">
+        <span class="drop-title">Drop or choose a Fortinet config file</span>
+        <span class="drop-subtitle">No upload leaves this browser. Everything runs locally.</span>
+      </label>
+      <textarea id="pasteBox" spellcheck="false" placeholder="Paste a Fortinet config here, then click Analyze"></textarea>
+      <button id="analyzeBtn" type="button">Analyze</button>
+    </section>
+
+    <section id="report" class="report hidden">
+      <nav class="tabs" aria-label="Report sections">
+        <button class="tab active" data-tab="overview" type="button">Overview</button>
+        <button class="tab" data-tab="ha" type="button">HA</button>
+        <button class="tab" data-tab="ports" type="button">Ports</button>
+        <button class="tab" data-tab="policies" type="button">Policies</button>
+        <button class="tab" data-tab="objects" type="button">Objects</button>
+        <button class="tab" data-tab="ipsec" type="button">IPSec</button>
+        <button class="tab" data-tab="routes" type="button">Routes</button>
+        <button class="tab" data-tab="vip" type="button">VIP</button>
+        <button class="tab" data-tab="sslvpn" type="button">SSL VPN</button>
+        <button class="tab" data-tab="certificates" type="button">Certificates</button>
+        <button class="tab" data-tab="raw" type="button">Raw Config</button>
+        <label class="vdom-picker">VDOM
+          <select id="vdomSelect"></select>
+        </label>
+      </nav>
+
+      <section id="overview" class="tab-panel active"></section>
+      <section id="ha" class="tab-panel"></section>
+      <section id="ports" class="tab-panel"></section>
+      <section id="policies" class="tab-panel"></section>
+      <section id="objects" class="tab-panel"></section>
+      <section id="ipsec" class="tab-panel"></section>
+      <section id="routes" class="tab-panel"></section>
+      <section id="vip" class="tab-panel"></section>
+      <section id="sslvpn" class="tab-panel"></section>
+      <section id="certificates" class="tab-panel"></section>
+      <section id="raw" class="tab-panel"></section>
+    </section>
+  </main>
+
+  <dialog id="pasteDialog">
+    <form method="dialog">
+      <h2>Paste Config</h2>
+      <textarea id="dialogPaste" spellcheck="false" placeholder="Paste config text"></textarea>
+      <menu>
+        <button value="cancel">Cancel</button>
+        <button id="usePasteBtn" value="default">Use Text</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="configDialog">
+    <form method="dialog">
+      <div class="dialog-head">
+        <h2 id="configTitle">Original Config</h2>
+        <button value="cancel" aria-label="Close">Close</button>
+      </div>
+      <pre id="configBlock"></pre>
+      <menu>
+        <button id="copyConfigBtn" type="button">Copy</button>
+        <button value="cancel">Close</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>
