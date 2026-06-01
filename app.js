@@ -26,6 +26,7 @@ const sectionMap = {
   firewallVip: "firewall vip",
   firewallVipgrp: "firewall vipgrp",
   routerStatic: "router static",
+  sdwan: "system sdwan",
 };
 
 const visualizedSections = new Set(Object.values(sectionMap));
@@ -86,7 +87,18 @@ function findSectionText(lines, sectionName) {
 }
 
 function parseSetBlock(lines) {
+  let depth = 0;
   return lines.reduce((acc, line) => {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("config ")) {
+      depth += 1;
+      return acc;
+    }
+    if (trimmed === "end") {
+      depth = Math.max(0, depth - 1);
+      return acc;
+    }
+    if (depth > 0) return acc;
     const set = readSet(line);
     if (set) acc[set.key] = set.value;
     return acc;
@@ -491,6 +503,58 @@ function parseRoutes(sections) {
   }));
 }
 
+function parseSdwan(sections) {
+  const settings = parseSetBlock(sections.sdwan);
+  const nested = (name) => parseEditSection(findSection(sections.sdwan, name));
+  const zones = nested("zone").map((item) => ({
+    id: item.id,
+    name: item.id,
+    originalConfig: `config system sdwan\n    config zone\n${originalEditConfig(item)}\n    end\nend`,
+  }));
+  const members = nested("members").map((item) => ({
+    id: item.id,
+    interface: first(item, "interface"),
+    zone: first(item, "zone"),
+    gateway: first(item, "gateway"),
+    source: first(item, "source"),
+    cost: first(item, "cost"),
+    status: first(item, "status", "enable"),
+    originalConfig: `config system sdwan\n    config members\n${originalEditConfig(item)}\n    end\nend`,
+  }));
+  const memberById = Object.fromEntries(members.map((member) => [member.id, member]));
+  const healthChecks = nested("health-check").map((item) => ({
+    name: item.id,
+    server: item.server || [],
+    protocol: first(item, "protocol"),
+    interval: first(item, "interval"),
+    members: item.members || [],
+    slaFailLogPeriod: first(item, "sla-fail-log-period"),
+    slaPassLogPeriod: first(item, "sla-pass-log-period"),
+    originalConfig: `config system sdwan\n    config health-check\n${originalEditConfig(item)}\n    end\nend`,
+  }));
+  const services = nested("service").map((item) => ({
+    id: item.id,
+    name: first(item, "name", item.id),
+    mode: first(item, "mode"),
+    status: first(item, "status", "enable"),
+    src: item.src || [],
+    dst: item.dst || [],
+    healthCheck: first(item, "health-check"),
+    linkCostFactor: join(item, "link-cost-factor"),
+    priorityMembers: item["priority-members"] || [],
+    originalConfig: `config system sdwan\n    config service\n${originalEditConfig(item)}\n    end\nend`,
+  }));
+  return {
+    status: first(settings, "status", "disable"),
+    zones,
+    members,
+    memberById,
+    healthChecks,
+    services,
+    rawConfig: sections.sdwan.length ? `config system sdwan\n${sections.sdwan.join("\n")}\nend` : "",
+  };
+}
+
 function buildVdomModel({ fileName, generatedAt, header, system, ha, lines, vdomName, globalInterfaceEntries = [], preferGlobalInterfaceFilter = false }) {
   const sections = Object.fromEntries(
     Object.entries(sectionMap).map(([key, name]) => [key, findSection(lines, name)])
@@ -574,6 +638,7 @@ function buildVdomModel({ fileName, generatedAt, header, system, ha, lines, vdom
   const vips = parseVip(sections);
   const vipByName = buildVipUsage(vips, policyRows);
   const routes = parseRoutes(sections);
+  const sdwan = parseSdwan(sections);
 
   return {
     fileName,
@@ -590,6 +655,7 @@ function buildVdomModel({ fileName, generatedAt, header, system, ha, lines, vdom
     vips,
     vipByName,
     routes,
+    sdwan,
     ports,
     policies: policyRows,
     tunnels,
@@ -606,6 +672,8 @@ function buildVdomModel({ fileName, generatedAt, header, system, ha, lines, vdom
       certificates: certificates.length,
       vips: vips.length,
       routes: routes.length,
+      sdwanMembers: sdwan.members.length,
+      sdwanRules: sdwan.services.length,
     },
   };
 }
@@ -788,6 +856,81 @@ function renderVip(model) {
       `<button class="vip-view-btn" type="button" data-vip-name="${escapeHtml(vip.name)}">View</button>`,
     ]
   ));
+}
+
+function sdwanMemberPills(memberIds, model) {
+  return (memberIds || []).map((id) => {
+    const member = model.sdwan.memberById[id];
+    if (!member) return `<span class="pill">${escapeHtml(id)}</span>`;
+    return `<button class="pill sdwan-member-link" type="button" data-sdwan-member-id="${escapeHtml(id)}">${escapeHtml(id)}: ${escapeHtml(member.interface)}</button>`;
+  }).join("");
+}
+
+function renderSdwan(model) {
+  return `
+    <div class="system-grid">
+      <section>
+        <div class="section-head"><h2>SD-WAN Summary</h2></div>
+        ${keyValueTable([
+          ["Status", model.sdwan.status],
+          ["Zones", String(model.sdwan.zones.length)],
+          ["Members", String(model.sdwan.members.length)],
+          ["Health Checks", String(model.sdwan.healthChecks.length)],
+          ["Rules", String(model.sdwan.services.length)],
+        ])}
+      </section>
+      <section>${rawConfigPanel("Original SD-WAN Block", model.sdwan.rawConfig)}</section>
+    </div>
+    ${sectionWithFilter("SD-WAN Zones", table(
+      ["Zone", "Config"],
+      model.sdwan.zones,
+      (zone) => [
+        escapeHtml(zone.name),
+        `<button class="sdwan-zone-view-btn" type="button" data-sdwan-zone="${escapeHtml(zone.name)}">View</button>`,
+      ]
+    ))}
+    ${sectionWithFilter("SD-WAN Members", table(
+      ["ID", "Interface", "Zone", "Gateway", "Source", "Cost", "Status", "Config"],
+      model.sdwan.members,
+      (member) => [
+        escapeHtml(member.id),
+        escapeHtml(member.interface),
+        escapeHtml(member.zone),
+        escapeHtml(member.gateway),
+        escapeHtml(member.source),
+        escapeHtml(member.cost),
+        escapeHtml(member.status),
+        `<button class="sdwan-member-view-btn" type="button" data-sdwan-member-id="${escapeHtml(member.id)}">View</button>`,
+      ]
+    ))}
+    ${sectionWithFilter("SD-WAN Health Checks", table(
+      ["Name", "Server", "Protocol", "Interval", "Members", "Config"],
+      model.sdwan.healthChecks,
+      (check) => [
+        escapeHtml(check.name),
+        pills(check.server),
+        escapeHtml(check.protocol),
+        escapeHtml(check.interval),
+        sdwanMemberPills(check.members, model),
+        `<button class="sdwan-health-view-btn" type="button" data-sdwan-health="${escapeHtml(check.name)}">View</button>`,
+      ]
+    ))}
+    ${sectionWithFilter("SD-WAN Rules", table(
+      ["ID", "Name", "Mode", "Status", "Source", "Destination", "Health Check", "Priority Members", "Cost Factor", "Config"],
+      model.sdwan.services,
+      (rule) => [
+        escapeHtml(rule.id),
+        escapeHtml(rule.name),
+        escapeHtml(rule.mode),
+        escapeHtml(rule.status),
+        vipPills(rule.src, model),
+        vipPills(rule.dst, model),
+        escapeHtml(rule.healthCheck),
+        sdwanMemberPills(rule.priorityMembers, model),
+        escapeHtml(rule.linkCostFactor),
+        `<button class="sdwan-rule-view-btn" type="button" data-sdwan-rule-id="${escapeHtml(rule.id)}">View</button>`,
+      ]
+    ))}`;
 }
 
 function renderObjects(model) {
@@ -1045,6 +1188,7 @@ function renderModel(model) {
       <div class="metric"><strong>${model.stats.certificates}</strong><span>certificates</span></div>
       <div class="metric"><strong>${model.stats.routes}</strong><span>static routes</span></div>
       <div class="metric"><strong>${model.stats.vips}</strong><span>VIP entries</span></div>
+      <div class="metric"><strong>${model.stats.sdwanRules}</strong><span>SD-WAN rules</span></div>
     </div>
     <div class="system-grid">
       <section>
@@ -1125,6 +1269,7 @@ function renderModel(model) {
 
   $("#routes").innerHTML = renderRoutes(model);
   $("#vip").innerHTML = renderVip(model);
+  $("#sdwan").innerHTML = renderSdwan(model);
   $("#sslvpn").innerHTML = renderSslVpn(model);
   $("#certificates").innerHTML = renderCertificates(model);
 
@@ -1142,6 +1287,10 @@ function renderModel(model) {
   $$(".cert-link,.cert-view-btn").forEach((button) => button.addEventListener("click", showCertificateConfig));
   $$(".route-view-btn").forEach((button) => button.addEventListener("click", showRouteConfig));
   $$(".vip-link,.vip-view-btn").forEach((button) => button.addEventListener("click", showVipConfig));
+  $$(".sdwan-zone-view-btn").forEach((button) => button.addEventListener("click", showSdwanZoneConfig));
+  $$(".sdwan-member-link,.sdwan-member-view-btn").forEach((button) => button.addEventListener("click", showSdwanMemberConfig));
+  $$(".sdwan-health-view-btn").forEach((button) => button.addEventListener("click", showSdwanHealthConfig));
+  $$(".sdwan-rule-view-btn").forEach((button) => button.addEventListener("click", showSdwanRuleConfig));
   $$("#htmlBtn,#excelBtn,#pdfBtn").forEach((button) => { button.disabled = false; });
 }
 
@@ -1279,6 +1428,42 @@ function showVipConfig(event) {
   $("#configDialog").showModal();
 }
 
+function showSdwanZoneConfig(event) {
+  const name = event.currentTarget.dataset.sdwanZone;
+  const zone = currentModel()?.sdwan.zones.find((item) => item.name === name);
+  if (!zone) return;
+  $("#configTitle").textContent = `SD-WAN Zone - ${zone.name}`;
+  $("#configBlock").textContent = zone.originalConfig;
+  $("#configDialog").showModal();
+}
+
+function showSdwanMemberConfig(event) {
+  const id = event.currentTarget.dataset.sdwanMemberId;
+  const member = currentModel()?.sdwan.members.find((item) => item.id === id);
+  if (!member) return;
+  $("#configTitle").textContent = `SD-WAN Member - ${member.id}`;
+  $("#configBlock").textContent = member.originalConfig;
+  $("#configDialog").showModal();
+}
+
+function showSdwanHealthConfig(event) {
+  const name = event.currentTarget.dataset.sdwanHealth;
+  const check = currentModel()?.sdwan.healthChecks.find((item) => item.name === name);
+  if (!check) return;
+  $("#configTitle").textContent = `SD-WAN Health Check - ${check.name}`;
+  $("#configBlock").textContent = check.originalConfig;
+  $("#configDialog").showModal();
+}
+
+function showSdwanRuleConfig(event) {
+  const id = event.currentTarget.dataset.sdwanRuleId;
+  const rule = currentModel()?.sdwan.services.find((item) => item.id === id);
+  if (!rule) return;
+  $("#configTitle").textContent = `SD-WAN Rule - ${rule.name}`;
+  $("#configBlock").textContent = rule.originalConfig;
+  $("#configDialog").showModal();
+}
+
 $("#copyConfigBtn").addEventListener("click", async () => {
   const text = $("#configBlock").textContent;
   if (!text) return;
@@ -1322,13 +1507,16 @@ function safeName(name) {
 
 function excelWorkbook(model) {
   const sheets = [
-    ["Summary", [["Metric", "Value"], ["File", model.fileName], ["VDOM", model.vdomName], ["Interfaces", model.stats.interfaces], ["Policies", model.stats.policies], ["IPsec tunnels", model.stats.tunnels], ["Objects", model.stats.objects], ["VIP entries", model.stats.vips], ["Static routes", model.stats.routes], ["SSL VPN portals", model.stats.sslPortals], ["Certificates", model.stats.certificates]]],
+    ["Summary", [["Metric", "Value"], ["File", model.fileName], ["VDOM", model.vdomName], ["Interfaces", model.stats.interfaces], ["Policies", model.stats.policies], ["IPsec tunnels", model.stats.tunnels], ["Objects", model.stats.objects], ["VIP entries", model.stats.vips], ["Static routes", model.stats.routes], ["SD-WAN members", model.stats.sdwanMembers], ["SD-WAN rules", model.stats.sdwanRules], ["SSL VPN portals", model.stats.sslPortals], ["Certificates", model.stats.certificates]]],
     ["Ports", [["Name", "Alias", "Type", "Role", "IP", "Access", "Status", "Parent", "Members", "Original Config"], ...model.ports.map((p) => [p.name, p.alias, p.type, p.role, p.ip, p.allowaccess, p.status, p.parentInterface, p.members.join(", "), p.originalConfig])]],
     ["Policies", [["Order", "ID", "Name", "Action", "Source Interface", "Destination Interface", "Source", "Destination", "Service", "NAT", "IPS", "Comments"], ...model.policies.map((p) => [p.order, p.id, p.name, p.action, p.srcintf.join(", "), p.dstintf.join(", "), p.srcaddr.join(", "), p.dstaddr.join(", "), p.service.join(", "), p.nat, p.ips, p.comments])]],
     ["Objects", [["Name", "Kind", "Value", "Members", "Interface", "Used By"], ...model.objects.map((o) => [o.name, o.kind, o.value, o.members.join(", "), o.interface, o.usedBy.join(", ")])]],
     ["IPSec", [["Tunnel", "WAN", "Remote Gateway", "Mode", "Phase 1 Proposal", "Local ID", "Peer ID", "Phase 2", "Source", "Destination", "Phase 2 Proposal"], ...model.tunnels.flatMap((t) => (t.phase2.length ? t.phase2 : [{}]).map((p2) => [t.name, t.interface, t.remoteGw, t.mode, t.proposal, t.localid, t.peerid, p2.name || "", p2.srcName || p2.srcSubnet || "", p2.dstName || p2.dstSubnet || "", p2.proposal || ""]))]],
     ["Routes", [["ID", "Destination", "Gateway", "Device", "Distance", "Priority", "Status", "Comment"], ...model.routes.map((r) => [r.id, r.dst, r.gateway, r.device, r.distance, r.priority, r.status, r.comment])]],
     ["VIP", [["Name", "Kind", "External", "Mapped", "Interface", "Port Forward", "Protocol", "External Port", "Mapped Port", "Members", "Used By"], ...model.vips.map((v) => [v.name, v.kind, v.extip, v.mappedip, v.extintf, v.portforward, v.protocol, v.extport, v.mappedport, v.members.join(", "), v.usedBy.join(", ")])]],
+    ["SD-WAN Members", [["ID", "Interface", "Zone", "Gateway", "Source", "Cost", "Status"], ...model.sdwan.members.map((m) => [m.id, m.interface, m.zone, m.gateway, m.source, m.cost, m.status])]],
+    ["SD-WAN Health", [["Name", "Server", "Protocol", "Interval", "Members"], ...model.sdwan.healthChecks.map((h) => [h.name, h.server.join(", "), h.protocol, h.interval, h.members.join(", ")])]],
+    ["SD-WAN Rules", [["ID", "Name", "Mode", "Status", "Source", "Destination", "Health Check", "Priority Members", "Cost Factor"], ...model.sdwan.services.map((s) => [s.id, s.name, s.mode, s.status, s.src.join(", "), s.dst.join(", "), s.healthCheck, s.priorityMembers.join(", "), s.linkCostFactor])]],
     ["SSL VPN", [
       ["Type", "Name/Rule", "Value 1", "Value 2", "Value 3"],
       ["Settings", "Port", model.sslvpn.settings.port, "Server Certificate", model.sslvpn.settings.servercert],
